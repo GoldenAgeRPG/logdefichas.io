@@ -151,7 +151,7 @@
       <nav aria-label="Editor"><button data-tab="xp" onclick="activate('xp')">Distribuir XP</button><button data-tab="other" onclick="activate('other')">Alterações</button><button data-tab="record" onclick="activate('record')">Registro</button></nav></div>
       <div class="editor-scroll-area">
         <div class="editor-content-wrapper"><section data-pane="xp">
-<button class="load-sheet" onclick="byId('sheet-error').textContent='';byId('sheet-modal').style.display='flex'">Carregar minha ficha <small>Importar saldo, aptidões e modificadores</small></button><div class="wallet"><div><span>Saldo da origem selecionada</span><strong><output id="balance">0</output> <em>XP</em></strong></div><small id="spent"></small></div>
+<button class="load-sheet" onclick="byId('sheet-error').textContent='';byId('sheet-modal').style.display='flex'">Carregar minha ficha <small>Importar saldo, aptidões e modificadores</small></button><section id="missionRewards" class="entry" aria-labelledby="missionRewardsTitle"><h2 id="missionRewardsTitle">Colar recompensa da missão</h2><label>Resultado da atividade<textarea rows="3" placeholder="Pactos&#10;+700 XP&#10;Livre&#10;+8.415 XP"></textarea></label><p role="status" style="white-space:pre-line"></p><button type="button" disabled>Registrar recompensa</button></section><div class="wallet"><div><span>Saldo da origem selecionada</span><strong><output id="balance">0</output> <em>XP</em></strong></div><small id="spent"></small></div>
 <div class="sources"><div class="entry"><label>XP livre da atividade<input id="earned" type="number" min="0" placeholder="0" oninput="setAmount(this,'earned')"></label><small id="rewardInfo"></small></div><div class="entry bank"><label>Reserva guardada na ficha<input id="opening" type="number" min="0" placeholder="0" oninput="setAmount(this,'opening')"></label><small id="reserveInfo"></small></div></div><p id="balance-error" hidden>Os gastos excedem a origem informada. Ajuste a recompensa ou desfaça o lançamento.</p><details class="sheet" open><summary>Grau relativo pelas aptidões e modificadores</summary>
 <p>Marque o que altera o custo das aptidões. Informe o XP recebido já com os bônus de ganho da atividade.</p>
 <div class="pair"><div><b>Grau relativo pelas aptidões</b><div id="rgResult" aria-live="polite">Calculando…</div></div><label>Particularidade de custo<select id="part" onchange="plan.part=this.value;refresh()"><option value="">Nenhuma</option><option>Versatilidade Inata</option><option>Gênio das Barreiras</option><option>Prodígio Físico</option></select></label></div>
@@ -1119,6 +1119,84 @@ const panel=byId('relativePanel');
     refresh();
   };
 
+(() => {
+  const box = byId('missionRewards');
+  const input = box.querySelector('textarea');
+  const message = box.querySelector('p');
+  const button = box.querySelector('button');
+  const key = value => norm(value).replace(/\s+/g, ' ');
+  const names = new Map(catalog.map(([id, name]) => [key(name), id]));
+
+  function read() {
+    let free = 0;
+    const entries = [], totals = new Map(), errors = [];
+    const lines = input.value.split(/\r\n?|\n/).map((raw,i) => ({
+      text:raw.replace(/\*\*|\[\/?b\]/gi,'').trim().replace(/^[-•]\s+/, ''),
+      number:i+1
+    })).filter(row=>row.text);
+    const rewards=[];
+    for(let n=0;n<lines.length;n++){
+      const row=lines[n];
+      if(/^[-—–]{3,}$/.test(row.text)) continue;
+      let text=row.text;
+      if(!text.includes('+') && lines[n+1]?.text.startsWith('+'))
+        text+=' '+lines[++n].text;
+      const match=text.match(/^([^+]+?)\s*\+\s*(\d{1,3}(?:\.\d{3})+|\d+)\s*XP\s*$/i);
+      if(match) rewards.push({match,i:row.number-1});
+      else errors.push('Linha '+row.number+': informe o nome e +1.000 XP na mesma linha ou na linha seguinte.');
+    }
+    rewards.forEach(({match,i})=>{
+      const name = key(match[1]), gross = Number(match[2].replace(/\./g,''));
+      if (!Number.isSafeInteger(gross) || gross<=0 || gross>1e12) {
+        errors.push('Linha '+(i+1)+': quantidade inválida.'); return;
+      }
+      if (['livre','xp livre'].includes(name)) { free += gross; return; }
+      const id = names.get(name);
+      if (!id) { errors.push('Linha '+(i+1)+': aptidão desconhecida — '+match[1]+'.'); return; }
+      const c = metrics(id);
+      if (totals.has(id)) c.total = totals.get(id);
+      if (!plan.grade && c.total+gross>threshold(50,c.f)) {
+        errors.push('Linha '+(i+1)+': confira o grau relativo para creditar XP pós-50.'); return;
+      }
+      const net = netFor(c,gross);
+      totals.set(id,c.total+net);
+      entries.push({id,gross,net,training:gross});
+    });
+    if (plan.earned+free>1e12) errors.push('XP livre acima do limite do campo.');
+    if (errors.length) throw Error(errors.join('\n'));
+    return {free,entries};
+  }
+
+  function preview() {
+    button.disabled = true;
+    try {
+      const {free,entries} = read();
+      const lines = entries.map(h => findSkill(h.id)[1]+' · '+fmt(h.net)+' XP'
+        +(h.net!==h.gross?' líquidos de '+fmt(h.gross):''));
+      if (free) lines.push('Livre da atividade · +'+fmt(free)+' XP');
+      message.textContent = lines.join('\n');
+      button.disabled = !lines.length;
+    } catch (error) { message.textContent = error.message; }
+  }
+
+  input.oninput = preview;
+  button.onclick = () => {
+    try {
+      const {free,entries} = read();
+      if (!free && !entries.length) return;
+      plan.earned += free;
+      plan.history.push(...entries);
+      byId('earned').value = plan.earned || '';
+      input.value = '';
+      refresh(); preview();
+      message.textContent = 'Recompensa registrada.';
+    } catch (error) { message.textContent = error.message; }
+  };
+  const previousSync = syncForm;
+  syncForm = function () { input.value=''; previousSync(); preview(); };
+  const previousDraw = drawXp;
+  drawXp = function () { previousDraw(); if (input.value) preview(); };
+})();
   // Init
   for(const t of ['FOR','DES','INT']){const group=document.createElement('optgroup');group.label=t;for(const [id,name,type] of catalog)if(type===t)group.append(new Option(name,id));byId('skill').append(group);}
 
